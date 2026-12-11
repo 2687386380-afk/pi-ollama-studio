@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>Pi Agent · 本地 Ollama 推理与沙盒调试工作台</title>
+  <!-- 内联 SVG Favicon：翠绿圆角底 + 深墨黑终端与 AI 核心节点。
+       xmlns 是独立 SVG 文档渲染所必需的命名空间标识，不会发起任何网络请求。 -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='15'%20fill='%2310b981'/%3E%3Crect%20x='9'%20y='13'%20width='46'%20height='38'%20rx='8'%20fill='%2306101f'/%3E%3Cpath%20d='M19%2025l8%207-8%207'%20fill='none'%20stroke='%2334d399'%20stroke-width='4.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='40'%20cy='32'%20r='5'%20fill='%2334d399'/%3E%3Ccircle%20cx='40'%20cy='32'%20r='9.5'%20fill='none'%20stroke='%2334d399'%20stroke-width='2.4'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+
+    <!-- ───────────── 顶栏 ───────────── -->
+    <header class="topbar">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="logo">π</div>
+        <div class="min-w-0">
+          <h1 class="fs-16 semibold strong truncate">Pi Agent · 本地 Ollama 推理与沙盒调试工作台</h1>
+          <p class="fs-12 muted truncate">ReAct / Function Calling 可视化 · TTFT · Tokens/s · 上下文占用 · presence_penalty 对照</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3 shrink-0">
+        <div class="seg" id="mode-seg">
+          <button type="button" data-mode="mock" class="seg-btn active">离线演示 Mock</button>
+          <button type="button" data-mode="ollama" class="seg-btn">本机 Ollama</button>
+        </div>
+        <button type="button" id="btn-check" class="btn btn-ghost">连接检测</button>
+        <div id="conn-pill" class="pill pill-warn">未检测</div>
+      </div>
+    </header>
+
+    <div id="offline-bar" class="offline-bar hidden" role="status">
+      <span class="offline-dot"></span>
+      <span id="offline-text" class="fs-12">本机 Ollama 未启动（127.0.0.1:11434），可使用离线 Mock 演练模式。</span>
+      <button type="button" id="btn-offline-mock" class="chip chip-btn">进入离线 Mock 演练</button>
+      <button type="button" id="btn-offline-retry" class="chip chip-btn">重新检测</button>
+    </div>
+
+    <div id="proto-warning" class="warn-bar hidden">
+      当前以 <code>file://</code> 打开页面，接口不可用。请先在项目目录运行
+      <code>python server.py</code>，再访问 <code>http://127.0.0.1:8090/</code>。
+    </div>
+
+    <!-- ───────────── 主体 ───────────── -->
+    <div class="layout">
+
+      <!-- 左侧：配置 + 沙盒文件系统 -->
+      <aside class="sidebar">
+
+        <section class="card">
+          <h2 class="card-title">
+            <span>模型与推理参数</span>
+            <span class="fs-11 dim">网关默认注入 pp=0 / num_ctx=65536</span>
+          </h2>
+
+          <div class="field">
+            <label class="field-label" for="model-select">本地模型</label>
+            <div class="flex gap-2">
+              <select id="model-select" class="input flex-1">
+                <option value="qwen3.5:9b">qwen3.5:9b（预设）</option>
+                <option value="nemotron-cascade:14b">nemotron-cascade:14b（预设）</option>
+                <option value="qwen3:8b">qwen3:8b</option>
+                <option value="qwen2.5:7b">qwen2.5:7b</option>
+                <option value="llama3.1:8b">llama3.1:8b</option>
+                <option value="__custom__">自定义模型名…</option>
+              </select>
+              <button type="button" id="btn-refresh-models" class="btn btn-ghost shrink-0" title="从本机 Ollama 拉取已安装模型">刷新</button>
+            </div>
+            <input id="model-custom" class="input mt-2 hidden" placeholder="输入模型名，例如 qwen3.5:9b-q4_K_M" />
+          </div>
+
+          <div class="field">
+            <span class="field-label">本机模型快捷预设</span>
+            <div id="model-presets" class="flex flex-wrap gap-1 mt-1"></div>
+            <p class="hint">点击即套用模型名与推荐参数；下拉框、自定义模型名与连接检测逻辑保持不变。</p>
+          </div>
+
+          <div class="field">
+            <div class="flex items-center justify-between">
+              <label class="field-label" for="temp">temperature</label>
+              <span class="field-val" id="temp-val">0.60</span>
+            </div>
+            <input id="temp" type="range" min="0" max="2" step="0.05" value="0.6" />
+          </div>
+
+          <div class="field">
+            <div class="flex items-center justify-between">
+              <label class="field-label" for="topp">top_p</label>
+              <span class="field-val" id="topp-val">0.90</span>
+            </div>
+            <input id="topp" type="range" min="0.05" max="1" step="0.05" value="0.9" />
+          </div>
+
+          <div class="field">
+            <div class="flex items-center justify-between">
+              <label class="field-label" for="pp">presence_penalty</label>
+              <span class="field-val" id="pp-val">0.00</span>
+            </div>
+            <input id="pp" type="range" min="0" max="2" step="0.05" value="0" />
+          </div>
+
+          <div class="field">
+            <div class="flex items-center justify-between">
+              <label class="field-label" for="numctx">num_ctx</label>
+              <span class="field-val" id="numctx-val">65536</span>
+            </div>
+            <input id="numctx" type="range" min="2048" max="131072" step="2048" value="65536" />
+            <p class="hint">上下文窗口上限，占用率图表以它为 100%。参数与预设会自动保存在本机浏览器。</p>
+          </div>
+
+          <label class="chk mt-1">
+            <input type="checkbox" id="use-gateway-defaults" />
+            <span>不发送 pp / num_ctx，交给网关自动注入默认值</span>
+          </label>
+
+          <div class="grid grid-cols-2 gap-3 mt-3">
+            <div class="field no-mt">
+              <label class="field-label" for="max-rounds">最大轮次</label>
+              <input id="max-rounds" type="number" min="1" max="12" value="6" class="input" />
+            </div>
+            <div class="field no-mt">
+              <label class="field-label" for="stream-toggle">流式输出</label>
+              <select id="stream-toggle" class="input">
+                <option value="1" selected>开启（SSE）</option>
+                <option value="0">关闭</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2 class="card-title">
+            <span>System Prompt</span>
+            <span class="fs-11 dim">一键切换预设</span>
+          </h2>
+          <div id="prompt-presets" class="flex flex-wrap gap-1"></div>
+          <textarea id="sys-prompt" class="input mono mt-2" rows="11" spellcheck="false"></textarea>
+        </section>
+
+        <section class="card">
+          <h2 class="card-title">
+            <span>沙盒虚拟文件系统</span>
+            <button type="button" id="btn-vfs-reset" class="chip chip-btn">重置为初始 4 个文件</button>
+          </h2>
+          <div id="vfs-tabs" class="vfs-tabs"></div>
+          <div class="flex items-center justify-between mt-2 mb-1">
+            <span id="vfs-path" class="mono fs-12 muted truncate">—</span>
+            <span id="vfs-status" class="chip">未修改</span>
+          </div>
+          <textarea id="vfs-editor" class="input mono" rows="13" spellcheck="false"></textarea>
+          <div class="mt-2">
+            <div class="fs-11 dim mb-1">沙盒变更记录</div>
+            <div id="vfs-log" class="vfs-log"></div>
+          </div>
+        </section>
+
+      </aside>
+
+      <!-- 右侧：沙盒时间轴 + 性能看板 -->
+      <main class="main">
+        <nav class="tabs">
+          <button type="button" class="tab active" data-tab="sandbox">Agent 工具调用沙盒</button>
+          <button type="button" class="tab" data-tab="dashboard">推理性能与参数对照看板</button>
+          <span class="ml-auto flex items-center gap-2 pr-1">
+            <span id="run-status" class="fs-12 muted">空闲</span>
+          </span>
+        </nav>
+
+        <!-- 面板：沙盒 -->
+        <section id="panel-sandbox" class="panel">
+          <div id="timeline" class="timeline"></div>
+
+          <div class="composer">
+            <div class="mb-2">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="fs-11 dim">典型 Agent 失败诱发测试场景 · 点击填充任务并注入沙盒工具行为</span>
+                <button type="button" id="btn-clear-scenario" class="chip chip-btn hidden">清除注入</button>
+              </div>
+              <div id="failure-presets" class="fail-grid"></div>
+              <div id="failure-active" class="fail-active hidden"></div>
+            </div>
+            <div class="flex flex-wrap gap-1 mb-2">
+              <button type="button" class="chip chip-btn" data-demo="排查虚拟工作区里 src/agent.py 的缺陷并修复它">演示：排查并修复缺陷</button>
+              <button type="button" class="chip chip-btn" data-demo="检索所有包含 def 的行">演示：全文检索</button>
+              <button type="button" class="chip chip-btn" data-demo="新建 NOTES.md，内容写 done">演示：写入新文件</button>
+              <button type="button" class="chip chip-btn" data-demo="读取 src/tools.py 并说明它的作用">演示：读取文件</button>
+            </div>
+            <div class="flex gap-2 items-end">
+              <textarea id="composer-input" class="input flex-1" rows="3" spellcheck="false"
+                placeholder="向 Pi Agent 下达任务，例如：排查 src/agent.py 的缺陷并修复它（Enter 发送，Shift+Enter 换行）"></textarea>
+              <div class="flex flex-col gap-2 shrink-0">
+                <button type="button" id="btn-send" class="btn btn-primary">发送</button>
+                <button type="button" id="btn-stop" class="btn btn-danger hidden">停止</button>
+                <button type="button" id="btn-clear" class="btn btn-ghost">清空会话</button>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1 mt-2">
+              <span class="fs-11 dim">会话与调试记录导出</span>
+              <button type="button" id="btn-export-session-md" class="chip chip-btn">导出 .md</button>
+              <button type="button" id="btn-export-session-json" class="chip chip-btn">导出 .json</button>
+              <button type="button" id="btn-copy-session" class="chip chip-btn">复制到剪贴板</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 面板：性能看板 -->
+        <section id="panel-dashboard" class="panel hidden">
+          <div class="dash-scroll">
+
+            <div class="kpi-grid">
+              <div class="kpi"><div class="kpi-label">最新 TTFT</div><div class="kpi-val" id="kpi-ttft">—</div><div class="kpi-sub">首字延迟</div></div>
+              <div class="kpi"><div class="kpi-label">平均生成速率</div><div class="kpi-val" id="kpi-tps">—</div><div class="kpi-sub">Tokens / s</div></div>
+              <div class="kpi"><div class="kpi-label">上下文占用率</div><div class="kpi-val" id="kpi-ctx">—</div><div class="kpi-sub" id="kpi-ctx-sub">对比 num_ctx</div></div>
+              <div class="kpi"><div class="kpi-label">累计轮次</div><div class="kpi-val" id="kpi-rounds">0</div><div class="kpi-sub">工具调用轮</div></div>
+              <div class="kpi"><div class="kpi-label">累计 Tokens</div><div class="kpi-val" id="kpi-tokens">0</div><div class="kpi-sub">prompt + completion</div></div>
+              <div class="kpi"><div class="kpi-label">对照通过率</div><div class="kpi-val" id="kpi-pass">—</div><div class="kpi-sub">最佳 presence_penalty</div></div>
+            </div>
+
+            <div class="chart-grid">
+              <div class="chart-card"><canvas id="chart-ttft" class="chart"></canvas></div>
+              <div class="chart-card"><canvas id="chart-tps" class="chart"></canvas></div>
+              <div class="chart-card"><canvas id="chart-ctx" class="chart"></canvas></div>
+              <div class="chart-card"><canvas id="chart-pp" class="chart"></canvas></div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">
+                <span>presence_penalty 对照实验</span>
+                <span class="fs-11 dim">在独立沙盒副本上跑基准任务，不影响左侧工作区</span>
+              </h2>
+              <div class="flex flex-wrap items-center gap-3">
+                <span class="fs-12 muted">取值：</span>
+                <div id="pp-values" class="flex flex-wrap gap-2">
+                  <label class="chk"><input type="checkbox" value="0" checked /><span>0</span></label>
+                  <label class="chk"><input type="checkbox" value="0.3" /><span>0.3</span></label>
+                  <label class="chk"><input type="checkbox" value="0.6" checked /><span>0.6</span></label>
+                  <label class="chk"><input type="checkbox" value="0.9" /><span>0.9</span></label>
+                  <label class="chk"><input type="checkbox" value="1.2" checked /><span>1.2</span></label>
+                  <label class="chk"><input type="checkbox" value="1.5" /><span>1.5</span></label>
+                </div>
+                <div class="ml-auto flex gap-2">
+                  <button type="button" id="btn-run-sweep" class="btn btn-primary">运行对照实验</button>
+                  <button type="button" id="btn-stop-sweep" class="btn btn-danger hidden">停止</button>
+                </div>
+              </div>
+              <div class="mt-3">
+                <div class="bar"><div id="sweep-progress" class="bar-fill" style="width:0%"></div></div>
+                <div id="sweep-status" class="fs-12 muted mt-1">尚未运行</div>
+              </div>
+              <div id="sweep-table" class="mt-3"></div>
+              <details class="mt-3">
+                <summary class="fs-12 muted pointer">查看基准任务集与判定规则</summary>
+                <div id="bench-list" class="mt-2"></div>
+              </details>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">
+                <span>每轮推理明细</span>
+                <span class="flex gap-2">
+                  <button type="button" id="btn-export" class="btn btn-primary">导出 Markdown 实验报告</button>
+                  <button type="button" id="btn-clear-metrics" class="btn btn-ghost">清空指标</button>
+                </span>
+              </h2>
+              <div id="rounds-table"></div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title">
+                <span>MAS 标准轨迹导出</span>
+                <button type="button" id="btn-export-trace" class="btn btn-primary">导出为 MAS 标准轨迹 JSON</button>
+              </h2>
+              <p class="hint">把最近一次已完成的运行记录（轮次推理 + 工具调用）转换成 mas-traj-sandbox 数据契约的轨迹文件：
+                根节点 → 轮次节点 → 工具节点，时间戳统一 <code>+08:00</code> 毫秒精度，
+                <code>duration_ms</code> 与起止时间严格一致，<code>tokens.total = prompt + completion</code>。</p>
+              <div id="trace-export-notes" class="mt-2"></div>
+            </div>
+
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toasts" class="toasts"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
